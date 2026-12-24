@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jenisys-textback",
+  "main": "src/index.tsx",
+  "compatibility_date": "2026-12-17",
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "jenisys-textback",
+      // Printed by: npx wrangler d1 create jenisys-textback
+      "database_id": "CHANGE-ME"
+    }
+  ],
+  "vars": {
+    // Shown publicly on /privacy and /sms-terms.
+    "CONTACT_EMAIL": "CHANGE-ME@jenisys.in"
+  },
+  "secrets": { "required": ["ADMIN_PASSWORD", "SESSION_SECRET"] }
+}

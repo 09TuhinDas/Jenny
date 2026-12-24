@@ -1,0 +1,23 @@
+{
+  "name": "jenisys-textback",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "typecheck": "wrangler types && tsc --noEmit",
+    "db:local": "wrangler d1 migrations apply jenisys-textback --local",
+    "db:remote": "wrangler d1 migrations apply jenisys-textback --remote",
+    "predeploy": "node -e \"if(require('fs').readFileSync('wrangler.jsonc','utf8').includes('CHANGE-ME'))throw Error('Fill in the CHANGE-ME values in wrangler.jsonc first')\"",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^5.0.5"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}
