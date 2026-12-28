@@ -78,6 +78,23 @@ describe('admin login', () => {
     expect((await request('/admin', { headers: { Cookie: cookie.split(';')[0] } })).status).toBe(200)
   })
 
+  it('drops the Secure flag on localhost only, so Safari can log in', async () => {
+    const local = 'http://localhost:8787/admin'
+    const res = await exports.default.fetch(
+      new Request(`${local}/login`, {
+        method: 'POST',
+        redirect: 'manual',
+        body: new URLSearchParams({ password: 'test-password' }),
+        headers: { Origin: 'http://localhost:8787' },
+      }),
+    )
+    const cookie = res.headers.get('Set-Cookie')!
+    expect(cookie).toMatch(/^session=/)
+    expect(cookie).not.toContain('Secure')
+    const admin = await exports.default.fetch(new Request(local, { headers: { Cookie: cookie.split(';')[0] } }))
+    expect(await admin.text()).toContain('Log out')
+  })
+
   it('rejects a tampered session', async () => {
     const { Cookie } = await signIn()
     const forged = Cookie.replace(/=\d/, (m) => (m === '=9' ? '=8' : '=9'))

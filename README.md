@@ -14,7 +14,7 @@ npm run db:local
 npm run dev
 ```
 
-Open http://localhost:8787/admin in Chrome or Firefox. Safari refuses the Secure session cookie on plain http.
+Open http://localhost:8787/admin.
 Changing `database_id` in `wrangler.jsonc` starts a new local database, so run `npm run db:local` again afterwards.
 
 ```bash
