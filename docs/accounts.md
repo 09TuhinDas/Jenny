@@ -41,7 +41,7 @@ an authorised representative's name, title, email and phone. The email should be
 Each client pays its own Brand and Campaign fees. Check the current amounts at
 https://help.twilio.com/articles/1260803965530.
 
-Keep every number in one main Twilio account. The app will check signatures with a single auth token.
+Keep every number in one main Twilio account. The app checks signatures with a single auth token.
 
 ### The campaign form
 
