@@ -1,7 +1,7 @@
 # Jenisys missed-call text-back
 
 Cloudflare Worker that texts back people whose call to an HVAC company went unanswered.
-Status: Phase 1 of 7 (admin, clients, public pages). It does not send texts yet. See [docs/plan.md](docs/plan.md).
+Status: Phase 2 of 7 (missed call to first text). Nothing answers customer replies yet. See [docs/plan.md](docs/plan.md).
 
 ## Run locally
 
@@ -37,5 +37,19 @@ Every time: `npm run db:remote`, then `npm run deploy`.
 Random key: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`
 
 Changing `SESSION_SECRET` logs out every session. Changing `ADMIN_PASSWORD` alone does not.
+
+## Simulate or go live
+
+`SIMULATE` in `wrangler.jsonc` is `"true"`, so texts are saved but not sent. The simulator at `/admin/simulate` works in
+both modes. Its callers use reserved 555-01XX numbers, which are never texted.
+
+To go live once a client's 10DLC campaign is approved:
+
+1. `npx wrangler secret put TWILIO_ACCOUNT_SID`
+2. `npx wrangler secret put TWILIO_AUTH_TOKEN`
+3. Set `SIMULATE` to `"false"` and run `npm run deploy`.
+4. In Twilio, open the client's number and set both webhooks to HTTP POST. The client's admin page shows the addresses.
+   If the number is in a Messaging Service, set its Integration to "Defer to sender's webhook".
+5. Call the business number, don't answer, and check that a text arrives.
 
 Accounts, keys and DNS records: [docs/accounts.md](docs/accounts.md).

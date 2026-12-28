@@ -9,6 +9,9 @@ export default defineConfig({
         bindings: {
           ADMIN_PASSWORD: 'test-password',
           SESSION_SECRET: 'test-session-secret',
+          SIMULATE: 'false',
+          TWILIO_ACCOUNT_SID: 'ACtest',
+          TWILIO_AUTH_TOKEN: '12345',
           TEST_MIGRATIONS: await readD1Migrations('./migrations'),
         },
       },

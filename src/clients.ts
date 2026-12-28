@@ -145,6 +145,9 @@ export const listClients = async (db: D1Database) =>
 export const getClient = (db: D1Database, id: string) =>
   db.prepare('SELECT * FROM clients WHERE id = ?').bind(id).first<Client>()
 
+export const getClientByTwilioNumber = (db: D1Database, number: string) =>
+  db.prepare('SELECT * FROM clients WHERE twilio_number = ?').bind(number).first<Client>()
+
 /** Inserts, or updates when an id is given. Returns the id, or null if the Twilio number is taken. */
 export async function saveClient(db: D1Database, client: ClientInput, id?: string): Promise<number | null> {
   const columns = Object.keys(client)

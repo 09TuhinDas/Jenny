@@ -1,5 +1,6 @@
 import type { Child, PropsWithChildren } from 'hono/jsx'
 import { CHECKLIST, type Client, DAYS, type Form, TIMEZONES } from './clients'
+import type { Conversation, Message } from './conversations'
 
 const CSS = `
 :root { color-scheme: light dark; --line: light-dark(#d5d9e0, #3a4150); --soft: light-dark(#f4f6f9, #1c212b);
@@ -20,6 +21,8 @@ button { font: inherit; padding: .5rem 1rem; border: 1px solid var(--line); bord
 .error { color: var(--bad); margin: .2rem 0; }
 .table { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
+blockquote { margin: .75rem 0; padding: .5rem .75rem; border-radius: 8px; background: var(--soft); max-width: 85%; overflow-wrap: anywhere; white-space: pre-wrap; }
+blockquote.out { margin-left: auto; border: 1px solid var(--accent); }
 th, td { text-align: left; padding: .5rem; border-bottom: 1px solid var(--line); }
 `
 
@@ -36,6 +39,7 @@ export const Layout = ({ title, admin, children }: PropsWithChildren<{ title: st
         <nav>
           <a href="/admin">Clients</a>
           <a href="/admin/clients/new">Add client</a>
+          <a href="/admin/simulate">Simulator</a>
           <form method="post" action="/admin/logout">
             <button>Log out</button>
           </form>
@@ -68,8 +72,9 @@ const setupSteps = (client: Client) => {
   ]
 }
 
-export const ClientsPage = ({ clients }: { clients: Client[] }) => (
+export const ClientsPage = ({ clients, simulating }: { clients: Client[]; simulating: boolean }) => (
   <Layout title="Clients" admin>
+    {simulating && <p><strong>Simulate mode is on.</strong> Texts are saved here but not sent.</p>}
     {clients.length === 0 ? (
       <p>No clients yet. <a href="/admin/clients/new">Add the first one</a>.</p>
     ) : (
@@ -172,9 +177,13 @@ export const NewClientPage = (f: FormProps) => (
   </Layout>
 )
 
-export const ClientPage = ({ client, notice, ...f }: FormProps & { client: Client; notice?: Child }) => (
+export const ClientPage = ({ client, notice, origin, ...f }: FormProps & { client: Client; notice?: Child; origin?: string }) => (
   <Layout title={client.business_name} admin>
     {notice && <p class="error" role="alert">{notice}</p>}
+    <p>
+      <a href={`/admin/clients/${client.id}/conversations`}>Conversations</a> ·{' '}
+      <a href={`/admin/simulate?client=${client.id}`}>Simulate a missed call</a>
+    </p>
     <form method="post" action={`/admin/clients/${client.id}/${client.active ? 'pause' : 'resume'}`}>
       <p>
         Status: <strong>{client.active ? 'Active' : 'Paused'}</strong>{' '}
@@ -190,6 +199,12 @@ export const ClientPage = ({ client, notice, ...f }: FormProps & { client: Clien
             {step.key === 'number' && ' (ticks itself once the number is saved below)'}
           </label>
         ))}
+        {origin && (
+          <p class="hint">
+            Webhooks for this Twilio number, both HTTP POST. A call comes in: <code>{origin}/twilio/voice</code>. A message
+            comes in: <code>{origin}/twilio/sms</code>
+          </p>
+        )}
         <p><button>Save checklist</button></p>
       </fieldset>
     </form>
@@ -203,6 +218,113 @@ export const ClientPage = ({ client, notice, ...f }: FormProps & { client: Clien
     </details>
   </Layout>
 )
+
+const when = (seconds: number, client: Client) =>
+  new Date(seconds * 1000).toLocaleString('en-US', { timeZone: client.timezone, dateStyle: 'medium', timeStyle: 'short' })
+
+export const ConversationsPage = ({ client, conversations }: { client: Client; conversations: Conversation[] }) => (
+  <Layout title={`${client.business_name}: conversations`} admin>
+    <p><a href={`/admin/clients/${client.id}`}>Back to client</a></p>
+    {conversations.length === 0 ? (
+      <p>No conversations yet.</p>
+    ) : (
+      <div class="table">
+        <table>
+          <thead>
+            <tr><th>Customer</th><th>Status</th><th>Started</th></tr>
+          </thead>
+          <tbody>
+            {conversations.map((conv) => (
+              <tr>
+                <td><a href={`/admin/conversations/${conv.id}`}>{conv.customer_number}</a></td>
+                <td>{conv.status.replace('_', ' ')}</td>
+                <td>{when(conv.created_at, client)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </Layout>
+)
+
+const Transcript = ({ messages, client }: { messages: Message[]; client: Client }) => (
+  <>
+    {messages.length === 0 && <p>No messages.</p>}
+    {messages.map((m) => (
+      <>
+        <blockquote class={m.direction}>{m.body}</blockquote>
+        <p class="hint">{m.direction === 'in' ? 'Customer' : client.business_name}, {when(m.created_at, client)}</p>
+      </>
+    ))}
+  </>
+)
+
+type ConversationProps = { client: Client; conversation: Conversation; messages: Message[]; draft?: string; error?: string }
+
+export const ConversationPage = ({ client, conversation, messages, draft, error }: ConversationProps) => (
+  <Layout title={conversation.customer_number} admin>
+    <p>
+      <a href={`/admin/clients/${client.id}/conversations`}>{client.business_name}</a> · Status:{' '}
+      {conversation.status.replace('_', ' ')}
+    </p>
+    <Transcript messages={messages} client={client} />
+    <form method="post">
+      <label for="body">Send a text as {client.business_name}</label>
+      <textarea id="body" name="body" rows={3} maxlength={1600} required>{draft}</textarea>
+      {error && <p class="error" role="alert">{error}</p>}
+      <p><button>Send text</button></p>
+    </form>
+  </Layout>
+)
+
+type SimulateProps = {
+  clients: Client[]
+  client: Client | null
+  line: string
+  number: string
+  messages: Message[]
+  heard?: string
+}
+
+export const SimulatePage = ({ clients, client, line, number, messages, heard }: SimulateProps) => {
+  const who = client && (
+    <>
+      <input type="hidden" name="client" value={client.id} />
+      <input type="hidden" name="line" value={line} />
+    </>
+  )
+  return (
+    <Layout title="Simulator" admin>
+      <p>Runs the real flow with a made-up caller. Nothing is sent to anyone.</p>
+      <form method="get">
+        <label for="client">Client</label>
+        <select id="client" name="client" required>
+          {clients.map((cl) => <option value={cl.id} selected={cl.id === client?.id}>{cl.business_name}</option>)}
+        </select>
+        <label for="line">Caller: +1 212 555 0…</label>
+        <input id="line" name="line" type="number" min="100" max="199" value={line} aria-describedby="line-note" />
+        <p class="hint" id="line-note">Pick another number from 100 to 199 to play a new customer.</p>
+        <p><button>Open</button></p>
+      </form>
+      {client && (
+        <>
+          <h2>{client.business_name}, call from {number}</h2>
+          {!client.active && <p class="error">This client is paused, so callers won't get a text.</p>}
+          <form method="post" action="/admin/simulate/call">{who}<button>Fake a missed call</button></form>
+          {heard && <p role="status">Caller hears: “{heard}”</p>}
+          <Transcript messages={messages} client={client} />
+          <form method="post" action="/admin/simulate/text">
+            {who}
+            <label for="body">Reply as the customer</label>
+            <textarea id="body" name="body" rows={2} required />
+            <p><button>Send reply</button></p>
+          </form>
+        </>
+      )}
+    </Layout>
+  )
+}
 
 export const PrivacyPage = ({ email }: { email: string }) => (
   <Layout title="Privacy policy">

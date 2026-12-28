@@ -22,7 +22,7 @@ const valid = {
 
 beforeAll(() => applyD1Migrations(env.DB, (env as unknown as { TEST_MIGRATIONS: D1Migration[] }).TEST_MIGRATIONS))
 beforeEach(async () => {
-  await env.DB.batch(['calls', 'clients', 'login_attempts'].map((t) => env.DB.prepare(`DELETE FROM ${t}`)))
+  await env.DB.batch(['messages', 'opt_outs', 'conversations', 'calls', 'clients', 'login_attempts'].map((t) => env.DB.prepare(`DELETE FROM ${t}`)))
 })
 
 const signIn = async () => {

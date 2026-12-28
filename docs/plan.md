@@ -3,7 +3,7 @@
 One Worker, one D1 database, no build step beyond Wrangler. Stop for approval after each phase.
 
 1. **Done:** scaffold, migrations, admin login, clients, `/privacy`, `/sms-terms`.
-2. Missed call to first text: voice and SMS webhooks, signature check, dedupe, opt-out, `sendSms()`, simulator.
+2. **Done:** missed call to first text: voice and SMS webhooks, signature check, dedupe, opt-out, `sendSms()`, simulator.
 3. AI conversation: Gemini, then Groq, then script. JSON validation, emergencies, field collection.
 4. Owner alerts, confirm link and page.
 5. Follow-up cron with quiet hours, weekly report, "send test report now".
@@ -15,6 +15,8 @@ One Worker, one D1 database, no build step beyond Wrangler. Stop for approval af
 - `src/index.tsx` routes
 - `src/auth.ts` login, session cookie, attempt limit
 - `src/clients.ts` client form validation and queries
+- `src/twilio.ts` signature check and `sendSms()`
+- `src/conversations.ts` missed calls, incoming texts, STOP/START/HELP
 - `src/views.tsx` pages
 - `migrations/` every table in the spec, plus `login_attempts` and `clients.checklist`
 
@@ -22,6 +24,9 @@ One Worker, one D1 database, no build step beyond Wrangler. Stop for approval af
 
 - `@cloudflare/vitest-plugin` is used because Cloudflare renamed `@cloudflare/vitest-pool-workers` to it in August 2026.
 - The booking mode setting stays off the client form until Phase 6. Every client is `request` until then.
+- The first text ends with "Reply STOP to opt out."
+- The caller only hears "We're texting you right now" if a text was actually accepted.
+- HELP gets our reply unless Twilio says it already answered (`OptOutType`).
 - Clients with calls or conversations can't be deleted, only paused.
 
 ## Open questions

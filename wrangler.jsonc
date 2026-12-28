@@ -14,7 +14,9 @@
   ],
   "vars": {
     // Shown publicly on /privacy and /sms-terms.
-    "CONTACT_EMAIL": "CHANGE-ME@jenisys.in"
+    "CONTACT_EMAIL": "CHANGE-ME@jenisys.in",
+    // Texts are saved but not sent until this is "false".
+    "SIMULATE": "true"
   },
   "secrets": { "required": ["ADMIN_PASSWORD", "SESSION_SECRET"] }
 }
