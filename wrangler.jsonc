@@ -12,7 +12,10 @@
       "database_id": "CHANGE-ME"
     }
   ],
+  "triggers": { "crons": ["*/5 * * * *"] },
   "vars": {
+    // Where this app is served, with no slash at the end. Used in links and callbacks.
+    "APP_URL": "https://CHANGE-ME",
     // Shown publicly on /privacy and /sms-terms.
     "CONTACT_EMAIL": "CHANGE-ME@jenisys.in",
     // Texts are saved but not sent until this is "false".

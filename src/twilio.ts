@@ -23,7 +23,13 @@ export async function sendSms(env: Env, from: string | null, to: string, body: s
   const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Messages.json`, {
     method: 'POST',
     headers: { Authorization: `Basic ${btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`)}` },
-    body: new URLSearchParams({ From: from, To: to, Body: body }),
+    body: new URLSearchParams({
+      From: from,
+      To: to,
+      Body: body,
+      // Twilio needs a public address, so local runs go without delivery tracking.
+      ...(env.APP_URL.startsWith('https:') && { StatusCallback: `${env.APP_URL}/twilio/status` }),
+    }),
     signal: AbortSignal.timeout(8000),
   })
   const result = await res.json<{ sid?: string; code?: number }>().catch(() => null)

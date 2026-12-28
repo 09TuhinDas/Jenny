@@ -1,2 +1,3 @@
 ADMIN_PASSWORD=pick-a-local-password
 SESSION_SECRET=any-long-random-string-for-local-use
+APP_URL=http://localhost:8787

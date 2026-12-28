@@ -1,40 +1,29 @@
 import { type Context, Hono } from 'hono'
 import { csrf } from 'hono/csrf'
-import { html } from 'hono/html'
+import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
-import type { JSX } from 'hono/jsx/jsx-runtime'
-import { login, logout, requireAdmin } from './auth'
-import {
-  CHECKLIST,
-  type Form,
-  NEW_CLIENT,
-  getClient,
-  getClientByTwilioNumber,
-  listClients,
-  parseClient,
-  saveClient,
-  toForm,
-} from './clients'
+import { admin } from './admin'
+import { type Client, formatPhone, getClient, getClientByTwilioNumber } from './clients'
 import {
   type Conversation,
+  getConversation,
   getMessages,
+  handleDeliveryFailure,
   handleInboundText,
   handleMissedCall,
-  latestConversation,
   textCustomer,
 } from './conversations'
-import { isSimulating, validSignature } from './twilio'
-import {
-  ClientPage,
-  ClientsPage,
-  ConversationPage,
-  ConversationsPage,
-  LoginPage,
-  NewClientPage,
-  PrivacyPage,
-  SimulatePage,
-  SmsTermsPage,
-} from './views'
+import { runCron } from './cron'
+import { connect, consentUrl, googleReady, saveEvent } from './google'
+import { page, spokenLine } from './page'
+import { ConfirmPage, ErrorPage, MessagePage, NotFoundPage, PrivacyPage, SmsTermsPage } from './public'
+import { respond } from './reply'
+import { formatWhen, now, toUnix } from './time'
+import { makeToken, readToken } from './tokens'
+import { isTestNumber, validSignature } from './twilio'
+
+// Customers often split a thought over several texts, so wait briefly and answer them together.
+const REPLY_DELAY_MS = 4000
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -50,14 +39,21 @@ app.use(
   }),
 )
 
-const page = (c: Context, body: JSX.Element, status: 200 | 400 | 401 | 409 | 429 | 502 = 200) =>
-  c.html(html`<!doctype html>${body}`, status)
+const twiml = (c: Context, inner = '') =>
+  c.body(`<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`, 200, { 'Content-Type': 'text/xml' })
+const sayAndHangUp = (c: Context, texted: boolean) => twiml(c, `<Say>${spokenLine(texted)}</Say><Hangup/>`)
+
+app.notFound((c) => page(c, <NotFoundPage />, 404))
+app.onError((e, c) => {
+  if (e instanceof HTTPException) return e.getResponse()
+  console.error({ message: 'request failed', path: new URL(c.req.url).pathname.split('/').slice(0, 3).join('/'), error: String(e) })
+  // The caller is on the line, so say something polite instead of Twilio's error message.
+  if (c.req.path === '/twilio/voice') return sayAndHangUp(c, false)
+  return page(c, <ErrorPage />, 500)
+})
 
 app.get('/privacy', (c) => page(c, <PrivacyPage email={c.env.CONTACT_EMAIL} />))
 app.get('/sms-terms', (c) => page(c, <SmsTermsPage email={c.env.CONTACT_EMAIL} />))
-
-const spokenLine = (texted: boolean) =>
-  texted ? "Sorry we missed your call. We're texting you right now." : 'Sorry we missed your call. Please try us again later.'
 
 app.use('/twilio/*', async (c, next) => {
   const params = (await c.req.parseBody()) as Record<string, string>
@@ -66,156 +62,135 @@ app.use('/twilio/*', async (c, next) => {
   if (!token || !signature || !(await validSignature(token, c.req.url, params, signature))) return c.text('Forbidden', 403)
   await next()
 })
-const twiml = (c: Context, inner = '') =>
-  c.body(`<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`, 200, { 'Content-Type': 'text/xml' })
-
 app.post('/twilio/voice', async (c) => {
-  const { To, From = '', CallSid } = (await c.req.parseBody()) as Record<string, string>
+  const { To = '', From = '', CallSid } = (await c.req.parseBody()) as Record<string, string>
   const client = await getClientByTwilioNumber(c.env.DB, To)
   if (!client) console.warn({ message: 'call to a number no client uses', to: To })
-  const texted = !!client && (await handleMissedCall(c.env, client, From, CallSid))
-  return twiml(c, `<Say>${spokenLine(texted)}</Say><Hangup/>`)
+  return sayAndHangUp(c, !!client && (await handleMissedCall(c.env, client, From, CallSid)))
 })
 app.post('/twilio/sms', async (c) => {
-  const { To, From, Body, MessageSid, OptOutType } = (await c.req.parseBody()) as Record<string, string>
+  const { To = '', From = '', Body, MessageSid, OptOutType } = (await c.req.parseBody()) as Record<string, string>
   const client = await getClientByTwilioNumber(c.env.DB, To)
-  if (client) await handleInboundText(c.env, client, From, Body || '[picture]', MessageSid, OptOutType)
-  else console.warn({ message: 'text to a number no client uses', to: To })
+  if (!client) {
+    console.warn({ message: 'text to a number no client uses', to: To })
+    return twiml(c)
+  }
+  const received = await handleInboundText(c.env, client, From, Body || '[picture]', MessageSid, OptOutType)
+  if (received) {
+    c.executionCtx.waitUntil(
+      scheduler.wait(REPLY_DELAY_MS).then(() => respond(c.env, client, received.conversationId, received.messageId)),
+    )
+  }
   return twiml(c)
 })
-
-app.use('/admin/*', csrf(), requireAdmin)
-
-app.get('/admin/login', (c) => page(c, <LoginPage />))
-app.post('/admin/login', async (c) => {
-  const { password } = await c.req.parseBody()
-  const failed = await login(c, String(password ?? ''))
-  return failed ? page(c, <LoginPage error={failed.error} />, failed.status) : c.redirect('/admin')
-})
-app.post('/admin/logout', (c) => {
-  logout(c)
-  return c.redirect('/admin/login')
-})
-
-app.get('/admin', async (c) => page(c, <ClientsPage clients={await listClients(c.env.DB)} simulating={isSimulating(c.env)} />))
-
-const TAKEN = { twilio_number: 'Another client already uses this number.' }
-
-app.get('/admin/clients/new', (c) => page(c, <NewClientPage form={NEW_CLIENT} errors={{}} />))
-app.post('/admin/clients/new', async (c) => {
-  const form = (await c.req.parseBody()) as Form
-  const { client, errors } = parseClient(form)
-  if (Object.keys(errors).length) return page(c, <NewClientPage form={form} errors={errors} />, 400)
-  const id = await saveClient(c.env.DB, client)
-  return id ? c.redirect(`/admin/clients/${id}`) : page(c, <NewClientPage form={form} errors={TAKEN} />, 409)
-})
-
-app.get('/admin/clients/:id{[0-9]+}', async (c) => {
-  const client = await getClient(c.env.DB, c.req.param('id'))
-  return client ? page(c, <ClientPage client={client} form={toForm(client)} errors={{}} origin={new URL(c.req.url).origin} />) : c.notFound()
-})
-app.post('/admin/clients/:id{[0-9]+}', async (c) => {
-  const id = c.req.param('id')
-  const current = await getClient(c.env.DB, id)
-  if (!current) return c.notFound()
-  const form = (await c.req.parseBody()) as Form
-  const { client, errors } = parseClient(form)
-  if (Object.keys(errors).length) return page(c, <ClientPage client={current} form={form} errors={errors} />, 400)
-  return (await saveClient(c.env.DB, client, id))
-    ? c.redirect(`/admin/clients/${id}`)
-    : page(c, <ClientPage client={current} form={form} errors={TAKEN} />, 409)
-})
-
-app.post('/admin/clients/:id{[0-9]+}/:action{pause|resume}', async (c) => {
-  const { id, action } = c.req.param()
-  await c.env.DB.prepare('UPDATE clients SET active = ? WHERE id = ?').bind(action === 'resume' ? 1 : 0, id).run()
-  return c.redirect(`/admin/clients/${id}`)
-})
-
-app.post('/admin/clients/:id{[0-9]+}/checklist', async (c) => {
-  const id = c.req.param('id')
-  const ticked = (await c.req.formData()).getAll('done')
-  const done = Object.keys(CHECKLIST).filter((key) => ticked.includes(key))
-  await c.env.DB.prepare('UPDATE clients SET checklist = ? WHERE id = ?').bind(JSON.stringify(done), id).run()
-  return c.redirect(`/admin/clients/${id}`)
-})
-
-app.post('/admin/clients/:id{[0-9]+}/delete', async (c) => {
-  const client = await getClient(c.env.DB, c.req.param('id'))
-  if (!client) return c.notFound()
-  try {
-    await c.env.DB.prepare('DELETE FROM clients WHERE id = ?').bind(client.id).run()
-  } catch (e) {
-    if (!String(e).includes('FOREIGN KEY constraint failed')) throw e
-    const notice = 'This client has calls or conversations, so it was not deleted. Pause it instead.'
-    return page(c, <ClientPage client={client} form={toForm(client)} errors={{}} notice={notice} />, 409)
+app.post('/twilio/status', async (c) => {
+  const { From = '', MessageSid, MessageStatus, ErrorCode } = (await c.req.parseBody()) as Record<string, string>
+  if (MessageStatus === 'failed' || MessageStatus === 'undelivered') {
+    const client = await getClientByTwilioNumber(c.env.DB, From)
+    if (client) await handleDeliveryFailure(c.env, client, MessageSid, Number(ErrorCode) || 0)
   }
-  return c.redirect('/admin')
+  return c.body(null, 204)
 })
 
-app.get('/admin/clients/:id{[0-9]+}/conversations', async (c) => {
-  const client = await getClient(c.env.DB, c.req.param('id'))
-  if (!client) return c.notFound()
-  // shortcut: newest 200 only, add paging when a client passes that
-  const { results } = await c.env.DB.prepare('SELECT * FROM conversations WHERE client_id = ? ORDER BY id DESC LIMIT 200')
-    .bind(client.id)
-    .all<Conversation>()
-  return page(c, <ConversationsPage client={client} conversations={results} />)
+app.use('/confirm/*', csrf(), async (c, next) => {
+  await next()
+  c.header('Cache-Control', 'no-store')
 })
-
-const loadConversation = async (db: D1Database, id: string) => {
-  const conversation = await db.prepare('SELECT * FROM conversations WHERE id = ?').bind(id).first<Conversation>()
-  return conversation && { conversation, client: (await getClient(db, String(conversation.client_id)))! }
+type Notice = { text: string; bad?: boolean }
+async function confirmPage(c: Context<{ Bindings: Env }>, client: Client, id: string, notice?: Notice, typed?: string) {
+  const conversation = (await getConversation(c.env.DB, id))!
+  const bookedAt = await c.env.DB.prepare('SELECT start_at FROM bookings WHERE conversation_id = ?').bind(id).first<number>('start_at')
+  const thread = (await getMessages(c.env.DB, conversation.id)).map((message) => ({
+    type: 'message' as const,
+    at: message.created_at,
+    message,
+  }))
+  return page(c, <ConfirmPage {...{ client, conversation, thread, bookedAt, notice, typed }} now={now()} />, notice?.bad ? 400 : 200)
 }
-app.get('/admin/conversations/:id{[0-9]+}', async (c) => {
-  const found = await loadConversation(c.env.DB, c.req.param('id'))
-  if (!found) return c.notFound()
-  return page(c, <ConversationPage {...found} messages={await getMessages(c.env.DB, found.conversation.id)} />)
-})
-app.post('/admin/conversations/:id{[0-9]+}', async (c) => {
-  const found = await loadConversation(c.env.DB, c.req.param('id'))
-  if (!found) return c.notFound()
-  const body = String((await c.req.parseBody()).body ?? '').trim()
-  const fail = async (error: string, status: 400 | 409 | 502) => {
-    const messages = await getMessages(c.env.DB, found.conversation.id)
-    return page(c, <ConversationPage {...found} messages={messages} draft={body} error={error} />, status)
-  }
-  if (!body || body.length > 1600) return fail('Write between 1 and 1,600 characters.', 400)
-  try {
-    const sent = await textCustomer(c.env, found.client, found.conversation, body)
-    if (!sent) return fail('Not sent: this customer opted out.', 409)
-  } catch (e) {
-    return fail(`Not sent. ${e instanceof Error ? e.message : e}`, 502)
-  }
-  return c.redirect(`/admin/conversations/${found.conversation.id}`)
-})
-
-/** Reads the simulator's client and made-up caller. The number is always in the 555-01XX test range. */
-const simulated = async (c: Context<{ Bindings: Env }>, input: Record<string, unknown>) => {
-  const line = /^1\d\d$/.test(String(input.line)) ? String(input.line) : '100'
-  return { client: await getClient(c.env.DB, String(input.client ?? '')), line, number: `+12125550${line}` }
+const openConfirm = async (c: Context<{ Bindings: Env }>): Promise<{ conversation: Conversation; client: Client } | null> => {
+  const id = await readToken(c.env, 'confirm', c.req.param('token')!)
+  const conversation = id && (await getConversation(c.env.DB, id))
+  return conversation ? { conversation, client: (await getClient(c.env.DB, String(conversation.client_id)))! } : null
 }
-app.get('/admin/simulate', async (c) => {
-  const { client, line, number } = await simulated(c, c.req.query())
-  const conversation = client && (await latestConversation(c.env.DB, client.id, number))
-  const messages = conversation ? await getMessages(c.env.DB, conversation.id) : []
-  const called = c.req.query('texted')
-  const heard = called && spokenLine(called === '1')
-  return page(c, <SimulatePage {...{ client, line, number, messages, heard }} clients={await listClients(c.env.DB)} />)
+const expired = (c: Context) =>
+  page(c, <MessagePage title="This link has expired">Links in alerts work for 72 hours. You can still call the customer from the number in the alert.</MessagePage>, 410)
+
+app.get('/confirm/:token', async (c) => {
+  const found = await openConfirm(c)
+  return found ? confirmPage(c, found.client, String(found.conversation.id)) : expired(c)
 })
-app.post('/admin/simulate/call', async (c) => {
-  const { client, line, number } = await simulated(c, await c.req.parseBody())
-  if (!client) return c.notFound()
-  const texted = await handleMissedCall(c.env, client, number, `SIM${crypto.randomUUID()}`)
-  return c.redirect(`/admin/simulate?client=${client.id}&line=${line}&texted=${texted ? 1 : 0}`)
-})
-app.post('/admin/simulate/text', async (c) => {
-  const input = await c.req.parseBody()
-  const { client, line, number } = await simulated(c, input)
-  if (!client) return c.notFound()
-  const body = String(input.body ?? '').trim()
-  if (body) await handleInboundText(c.env, client, number, body, `SIM${crypto.randomUUID()}`)
-  return c.redirect(`/admin/simulate?client=${client.id}&line=${line}`)
+app.post('/confirm/:token', async (c) => {
+  const found = await openConfirm(c)
+  if (!found) return expired(c)
+  const { client, conversation } = found
+  const id = String(conversation.id)
+  const typed = String((await c.req.parseBody()).when ?? '')
+  const [, date, time] = typed.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/) ?? []
+  const start = date ? toUnix(date, time, client.timezone) : NaN
+  if (!(start > now())) return confirmPage(c, client, id, { text: 'Pick a date and time in the future.', bad: true }, typed)
+  const end = start + client.job_length_minutes * 60
+
+  const before = await c.env.DB.prepare('SELECT 1 FROM bookings WHERE conversation_id = ?').bind(id).first()
+  // Unchanged times change no rows, so a double tap doesn't text the customer twice.
+  const saved = await c.env.DB.prepare(
+    `INSERT INTO bookings (client_id, conversation_id, start_at, end_at, confirmed_by_owner_at) VALUES (?, ?, ?, ?, unixepoch())
+     ON CONFLICT (conversation_id) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
+       confirmed_by_owner_at = excluded.confirmed_by_owner_at WHERE start_at <> excluded.start_at`,
+  )
+    .bind(client.id, id, start, end)
+    .run()
+  const when = formatWhen(start, client.timezone)
+  if (!saved.meta.changes) return confirmPage(c, client, id, { text: `Already booked for ${when}. The customer has been told.` })
+  await c.env.DB.prepare("UPDATE conversations SET status = 'booked', next_followup_at = NULL WHERE id = ? AND status <> 'opted_out'")
+    .bind(id)
+    .run()
+
+  let note = ''
+  if (client.google_tokens && googleReady(c.env) && !isTestNumber(conversation.customer_number)) {
+    try {
+      const eventId = await saveEvent(c.env, client, conversation, start, end)
+      await c.env.DB.prepare('UPDATE bookings SET google_event_id = ? WHERE conversation_id = ?').bind(eventId, id).run()
+    } catch (e) {
+      console.error({ message: 'calendar save failed', conversation: conversation.id, error: String(e) })
+      note = ' It could not be added to your Google Calendar, so please add it yourself.'
+    }
+  }
+
+  const text = `${client.business_name}: your visit is ${before ? 'now set' : 'confirmed'} for ${when}. If anything changes, reply here or call ${formatPhone(client.business_phone)}.`
+  const sent = await textCustomer(c.env, client, conversation, text).catch((e) => {
+    console.error({ message: 'confirmation text failed', conversation: conversation.id, error: String(e) })
+    return false
+  })
+  return confirmPage(
+    c,
+    client,
+    id,
+    sent
+      ? { text: `Booked for ${when}. We've texted the customer.${note}` }
+      : { text: `Booked for ${when}, but the customer could not be texted. Please call them.${note}`, bad: true },
+  )
 })
 
-export default app
+app.get('/google/connect/:token', async (c) => {
+  const id = await readToken(c.env, 'google', c.req.param('token'))
+  if (!id || !googleReady(c.env)) return expiredGoogle(c)
+  return c.redirect(consentUrl(c.env, await makeToken(c.env, 'google', Number(id))))
+})
+const expiredGoogle = (c: Context) =>
+  page(c, <MessagePage title="This link has expired">Ask Jenisys for a new link to connect your calendar.</MessagePage>, 410)
+app.get('/google/callback', async (c) => {
+  const id = await readToken(c.env, 'google', c.req.query('state') ?? '')
+  if (!id) return expiredGoogle(c)
+  const code = c.req.query('code')
+  const error = code ? await connect(c.env, id, code) : 'Access was not granted. Open the link again if you change your mind.'
+  return error
+    ? page(c, <MessagePage title="Calendar not connected">{error}</MessagePage>, 400)
+    : page(c, <MessagePage title="Calendar connected">Customers can now be offered your open times. You can close this page.</MessagePage>)
+})
+
+app.route('/admin', admin)
+
+export default {
+  fetch: app.fetch,
+  scheduled: (_event, env) => runCron(env),
+} satisfies ExportedHandler<Env>

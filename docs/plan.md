@@ -1,46 +1,39 @@
-# Plan
-
-One Worker, one D1 database, no build step beyond Wrangler. Stop for approval after each phase.
-
-1. **Done:** scaffold, migrations, admin login, clients, `/privacy`, `/sms-terms`.
-2. **Done:** missed call to first text: voice and SMS webhooks, signature check, dedupe, opt-out, `sendSms()`, simulator.
-3. AI conversation: Gemini, then Groq, then script. JSON validation, emergencies, field collection.
-4. Owner alerts, confirm link and page.
-5. Follow-up cron with quiet hours, weekly report, "send test report now".
-6. Google Calendar booking.
-7. README with client onboarding, whole-flow simulator test, list of anything skipped.
+# Design notes
 
 ## Files
 
-- `src/index.tsx` routes
-- `src/auth.ts` login, session cookie, attempt limit
-- `src/clients.ts` client form validation and queries
-- `src/twilio.ts` signature check and `sendSms()`
-- `src/conversations.ts` missed calls, incoming texts, STOP/START/HELP
-- `src/views.tsx` pages
-- `migrations/` every table in the spec, plus `login_attempts` and `clients.checklist`
+- `src/index.tsx` public routes, Twilio webhooks, the owner's confirm page, Google sign-in
+- `src/admin.tsx` everything behind the login, including the simulator
+- `src/conversations.ts` missed calls, incoming texts, STOP/START/HELP, delivery failures
+- `src/reply.ts` decides what to answer: emergency, forward, book, ask or hand off
+- `src/ai.ts` prompt, Groq calls, checks on what the model says, backup script
+- `src/alerts.ts` owner alerts (saved first, then sent, retried by cron)
+- `src/google.ts` calendar slots and events
+- `src/cron.ts` every 5 minutes: missed replies, reminders, unsent alerts, weekly reports
+- `src/twilio.ts` signature check and `sendSms()`, the only place a text leaves the app
+- `src/email.tsx`, `src/time.ts`, `src/tokens.ts`, `src/layout.tsx`, `src/views.tsx`, `src/public.tsx`
 
 ## Decisions
 
-- `@cloudflare/vitest-plugin` is used because Cloudflare renamed `@cloudflare/vitest-pool-workers` to it in August 2026.
-- The booking mode setting stays off the client form until Phase 6. Every client is `request` until then.
-- The first text ends with "Reply STOP to opt out."
-- The caller only hears "We're texting you right now" if a text was actually accepted.
-- HELP gets our reply unless Twilio says it already answered (`OptOutType`).
-- Clients with calls or conversations can't be deleted, only paused.
+- **No Gemini.** Its free tier lets people at Google read inputs and says not to submit personal information. Two Groq
+  models are tried, then the script.
+- **Emergencies don't depend on the AI.** Gas, carbon monoxide, sparks, smoke and burning smells are matched in code and
+  answered with fixed text.
+- **The model can't promise anything.** Replies with links, prices, guarantees or "you're booked" are thrown away. Only
+  the app confirms visits.
+- **Replies wait 4 seconds**, so several quick texts get one answer.
+- **Reminders:** 15 minutes after our last text, then 10am the next day, at most two per conversation, between 8am and
+  9pm. Callers who never reply get them too. The first text and replies go out at any hour, because the customer has
+  just called or written.
+- **After a hand-off** the assistant stops. Later texts from the customer are forwarded to the owner, up to 10.
+- **Callers we can't text** (landlines, refused numbers) become a "please call" alert.
+- **Simulator callers** use 555-01XX numbers, reserved for fiction. Nothing is sent to them, and they are left out of
+  live reports and calendars.
+- **Weekly reports** start once a client has had a real missed call.
 
-## Open questions
+## Left out on purpose
 
-### Free Gemini and customer data (decide before Phase 3)
-
-Google's terms (effective March 23, 2026, https://aistudio.google.com/docs/terms) say that on the free tier it uses
-inputs to improve its products, that human reviewers may read them, and "Do not submit sensitive, confidential, or
-personal information to the Unpaid Services." Our conversations contain names and home addresses.
-
-Groq says it does not retain inference data by default (https://console.groq.com/docs/your-data).
-
-Recommended: Groq first, then the script. Use Gemini only if billing is enabled on its project.
-
-### Data retention
-
-`/privacy` promises deletion within 90 days of a client leaving, and on request. Nothing automates that yet.
+- Voicemail for callers with a hidden number. They hear "please try us again later".
+- Client logins, billing, multiple admin users, and languages other than English.
+- Automatic deletion 90 days after a client leaves. It is a button, so nothing is lost by accident.
+- Paging past 200 conversations per client.

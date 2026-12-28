@@ -1,57 +1,10 @@
-import type { Child, PropsWithChildren } from 'hono/jsx'
-import { CHECKLIST, type Client, DAYS, type Form, TIMEZONES } from './clients'
-import type { Conversation, Message } from './conversations'
-
-const CSS = `
-:root { color-scheme: light dark; --line: light-dark(#d5d9e0, #3a4150); --soft: light-dark(#f4f6f9, #1c212b);
-  --accent: light-dark(#0b5cad, #7db8f5); --bad: light-dark(#b3261e, #ff9d94); }
-* { box-sizing: border-box; }
-body { font: 16px/1.5 system-ui, sans-serif; max-width: 48rem; margin: 0 auto; padding: 1rem; }
-a { color: var(--accent); }
-nav { display: flex; gap: 1rem; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
-nav form { margin-left: auto; }
-fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 1rem; padding: 1rem; }
-legend { font-weight: 600; padding: 0 .4rem; }
-label { display: block; font-weight: 500; margin-top: .75rem; }
-label.check { font-weight: 400; }
-input:not([type=checkbox]), select, textarea { font: inherit; width: 100%; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; }
-button { font: inherit; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); color: inherit; cursor: pointer; }
-.row { display: grid; grid-template-columns: 3rem 1fr 1fr; gap: .5rem; align-items: center; margin-top: .4rem; }
-.hint { font-size: .875rem; opacity: .8; margin: .1rem 0; }
-.error { color: var(--bad); margin: .2rem 0; }
-.table { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
-blockquote { margin: .75rem 0; padding: .5rem .75rem; border-radius: 8px; background: var(--soft); max-width: 85%; overflow-wrap: anywhere; white-space: pre-wrap; }
-blockquote.out { margin-left: auto; border: 1px solid var(--accent); }
-th, td { text-align: left; padding: .5rem; border-bottom: 1px solid var(--line); }
-`
-
-export const Layout = ({ title, admin, children }: PropsWithChildren<{ title: string; admin?: boolean }>) => (
-  <html lang="en">
-    <head>
-      <meta charset="utf-8" />
-      <meta name="viewport" content="width=device-width, initial-scale=1" />
-      <title>{title} · Jenisys</title>
-      <style dangerouslySetInnerHTML={{ __html: CSS }} />
-    </head>
-    <body>
-      {admin && (
-        <nav>
-          <a href="/admin">Clients</a>
-          <a href="/admin/clients/new">Add client</a>
-          <a href="/admin/simulate">Simulator</a>
-          <form method="post" action="/admin/logout">
-            <button>Log out</button>
-          </form>
-        </nav>
-      )}
-      <main>
-        <h1>{title}</h1>
-        {children}
-      </main>
-    </body>
-  </html>
-)
+import type { Child } from 'hono/jsx'
+import type { Alert } from './alerts'
+import { CHECKLIST, type Client, DAYS, type Form, TIMEZONES, formatPhone } from './clients'
+import { type Conversation, type Message, fullAddress } from './conversations'
+import { STATUS_LABELS } from './cron'
+import { Layout } from './layout'
+import { formatWhen } from './time'
 
 export const LoginPage = ({ error }: { error?: string }) => (
   <Layout title="Log in">
@@ -59,7 +12,7 @@ export const LoginPage = ({ error }: { error?: string }) => (
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required autofocus />
       {error && <p class="error" role="alert">{error}</p>}
-      <p><button>Log in</button></p>
+      <div class="actions"><button class="main">Log in</button></div>
     </form>
   </Layout>
 )
@@ -67,31 +20,53 @@ export const LoginPage = ({ error }: { error?: string }) => (
 const setupSteps = (client: Client) => {
   const done: string[] = JSON.parse(client.checklist)
   return [
-    { key: 'number', label: 'Twilio number set', done: !!client.twilio_number },
+    { key: 'number', label: 'Twilio number saved', done: !!client.twilio_number },
     ...Object.entries(CHECKLIST).map(([key, label]) => ({ key, label, done: done.includes(key) })),
   ]
 }
 
-export const ClientsPage = ({ clients, simulating }: { clients: Client[]; simulating: boolean }) => (
-  <Layout title="Clients" admin>
-    {simulating && <p><strong>Simulate mode is on.</strong> Texts are saved here but not sent.</p>}
+export type ClientRow = Client & { calls: number; replied: number; booked: number }
+export type Problem = { text: string; href?: string }
+
+export const ClientsPage = ({ clients, simulating, problems }: { clients: ClientRow[]; simulating: boolean; problems: Problem[] }) => (
+  <Layout title="Clients" nav="clients" wide>
+    {simulating && (
+      <p class="notice">Simulate mode is on. Texts and alerts are saved here but not sent. <a href="/admin/setup">See what's left to set up</a>.</p>
+    )}
+    {problems.length > 0 && (
+      <div class="notice bad">
+        <strong>Needs attention, last 7 days</strong>
+        <ul>
+          {problems.map((p) => <li>{p.text}{p.href && <> <a href={p.href}>Open</a></>}</li>)}
+        </ul>
+      </div>
+    )}
     {clients.length === 0 ? (
-      <p>No clients yet. <a href="/admin/clients/new">Add the first one</a>.</p>
+      <p>Add your first client to try the simulator. You don't need a Twilio number yet.</p>
     ) : (
-      <div class="table">
+      <div class="scroll">
         <table>
           <thead>
-            <tr><th>Business</th><th>Twilio number</th><th>Setup</th><th>Status</th></tr>
+            <tr>
+              <th>Business</th>
+              <th>Status</th>
+              <th>Setup</th>
+              <th class="num">Missed calls, 7 days</th>
+              <th class="num">Replied</th>
+              <th class="num">Booked</th>
+            </tr>
           </thead>
           <tbody>
             {clients.map((client) => {
-              const steps = setupSteps(client)
+              const left = setupSteps(client).filter((s) => !s.done).length
               return (
                 <tr>
                   <td><a href={`/admin/clients/${client.id}`}>{client.business_name}</a></td>
-                  <td>{client.twilio_number ?? 'Not set'}</td>
-                  <td>{steps.filter((s) => s.done).length} of {steps.length}</td>
                   <td>{client.active ? 'Active' : 'Paused'}</td>
+                  <td>{left ? `${left} ${left === 1 ? 'step' : 'steps'} left` : 'Done'}</td>
+                  <td class="num">{client.calls}</td>
+                  <td class="num">{client.replied}</td>
+                  <td class="num">{client.booked}</td>
                 </tr>
               )
             })}
@@ -99,6 +74,7 @@ export const ClientsPage = ({ clients, simulating }: { clients: Client[]; simula
         </table>
       </div>
     )}
+    <div class="actions"><a class="button" href="/admin/clients/new">Add client</a></div>
   </Layout>
 )
 
@@ -114,39 +90,46 @@ const Field = (props: FormProps & { name: string; label: string; hint?: string; 
     'aria-describedby': errors[name] || hint ? `${name}-note` : undefined,
   }
   return (
-    <>
+    <div>
       <label for={name}>{label}</label>
       {rows ? <textarea {...attrs} rows={rows}>{form[name]}</textarea> : <input {...attrs} type={type} value={form[name]} />}
       <div id={`${name}-note`}>
         {hint && <p class="hint">{hint}</p>}
         {errors[name] && <p class="error">{errors[name]}</p>}
       </div>
-    </>
+    </div>
   )
 }
 
 const ClientForm = (f: FormProps) => (
   <form method="post">
-    {Object.keys(f.errors).length > 0 && <p class="error" role="alert">Not saved. Fix the fields marked below.</p>}
+    {Object.keys(f.errors).length > 0 && <p class="notice bad" role="alert">Not saved. Fix the fields marked below.</p>}
     <fieldset>
       <legend>Business</legend>
       <Field {...f} name="business_name" label="Business name" required />
-      <Field {...f} name="business_phone" label="Business phone" type="tel" required hint="The number customers already call." />
-      <Field {...f} name="twilio_number" label="Twilio number" type="tel" hint="Leave blank until you have bought one." />
+      <div class="pair">
+        <Field {...f} name="business_phone" label="Business phone" type="tel" required hint="The number customers already call." />
+        <Field {...f} name="twilio_number" label="Twilio number" type="tel" hint="Leave blank until you have bought one." />
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Owner</legend>
       <Field {...f} name="owner_name" label="Owner name" required />
-      <Field {...f} name="owner_mobile" label="Owner mobile" type="tel" required hint="Lead alerts are texted here." />
-      <Field {...f} name="owner_email" label="Owner email" type="email" required />
+      <div class="pair">
+        <Field {...f} name="owner_mobile" label="Owner mobile" type="tel" required hint="Lead alerts are texted here." />
+        <Field {...f} name="owner_email" label="Owner email" type="email" required hint="Alerts and the weekly report." />
+      </div>
     </fieldset>
     <fieldset>
       <legend>Hours</legend>
       <label for="timezone">Timezone</label>
       <select id="timezone" name="timezone">
-        {TIMEZONES.map((tz) => <option value={tz} selected={tz === f.form.timezone}>{tz}</option>)}
+        {Object.entries(TIMEZONES).map(([tz, name]) => <option value={tz} selected={tz === f.form.timezone}>{name}</option>)}
       </select>
       {f.errors.timezone && <p class="error">{f.errors.timezone}</p>}
       <p class="hint">Leave both times blank on days they are closed.</p>
       {DAYS.map((day) => (
-        <div class="row">
+        <div class="hours">
           <span>{day[0].toUpperCase() + day.slice(1)}</span>
           <input type="time" name={`${day}_open`} value={f.form[`${day}_open`]} aria-label={`${day} opens`} />
           <input type="time" name={`${day}_close`} value={f.form[`${day}_close`]} aria-label={`${day} closes`} />
@@ -156,89 +139,131 @@ const ClientForm = (f: FormProps) => (
     </fieldset>
     <fieldset>
       <legend>What the assistant knows</legend>
-      <Field {...f} name="services" label="Services" rows={3} hint="For example: AC repair, furnace repair, tune-ups." />
-      <Field {...f} name="service_area" label="Service area" rows={3} hint="ZIP codes and cities." />
-      <Field {...f} name="emergency_policy" label="Emergency policy" rows={3} />
-      <Field {...f} name="ai_notes" label="Extra notes for the assistant" rows={4} />
+      <Field {...f} name="services" label="Services" rows={2} hint="For example: AC repair, furnace repair, tune-ups." />
+      <Field {...f} name="service_area" label="Service area" rows={2} hint="ZIP codes and cities. The assistant tells people outside it that the team will check." />
+      <Field {...f} name="emergency_policy" label="Emergency policy" rows={2} hint="For example: 24/7 for no heat below freezing." />
+      <Field {...f} name="ai_notes" label="Extra notes" rows={3} hint="Anything else it should know. Leave out prices: it is not allowed to quote them." />
     </fieldset>
     <fieldset>
-      <legend>Jobs and lists</legend>
-      <Field {...f} name="avg_job_value" label="Average job value (US dollars)" type="number" required hint="Used for the revenue estimate in the weekly report." />
-      <Field {...f} name="job_length_minutes" label="Job length (minutes)" type="number" required />
-      <Field {...f} name="ignore_numbers" label="Numbers to ignore" rows={4} hint="Staff and suppliers, one per line. These callers never get a text." />
+      <legend>Booking</legend>
+      <label for="booking_mode">How visits get booked</label>
+      <select id="booking_mode" name="booking_mode">
+        <option value="request">Owner confirms each visit from a link</option>
+        <option value="calendar" selected={f.form.booking_mode === 'calendar'}>Customer picks an open time from Google Calendar</option>
+      </select>
+      <p class="hint">Calendar booking starts once the calendar is connected. Until then the owner confirms.</p>
+      <div class="pair">
+        <Field {...f} name="job_length_minutes" label="Visit length in minutes" type="number" required />
+        <Field {...f} name="avg_job_value" label="Average job value in US dollars" type="number" required hint="For the estimate in the weekly report." />
+      </div>
+      <Field {...f} name="ignore_numbers" label="Numbers to ignore" rows={3} hint="Staff and suppliers, one per line. They never get a text." />
     </fieldset>
-    <button>Save client</button>
+    <button class="main">Save client</button>
   </form>
 )
 
 export const NewClientPage = (f: FormProps) => (
-  <Layout title="Add client" admin>
+  <Layout title="Add client" nav="clients">
     <ClientForm {...f} />
   </Layout>
 )
 
-export const ClientPage = ({ client, notice, origin, ...f }: FormProps & { client: Client; notice?: Child; origin?: string }) => (
-  <Layout title={client.business_name} admin>
-    {notice && <p class="error" role="alert">{notice}</p>}
-    <p>
-      <a href={`/admin/clients/${client.id}/conversations`}>Conversations</a> ·{' '}
-      <a href={`/admin/simulate?client=${client.id}`}>Simulate a missed call</a>
-    </p>
-    <form method="post" action={`/admin/clients/${client.id}/${client.active ? 'pause' : 'resume'}`}>
-      <p>
-        Status: <strong>{client.active ? 'Active' : 'Paused'}</strong>{' '}
-        <button>{client.active ? 'Pause' : 'Resume'}</button>
-      </p>
-    </form>
-    <form method="post" action={`/admin/clients/${client.id}/checklist`}>
-      <fieldset>
-        <legend>Setup checklist</legend>
-        {setupSteps(client).map((step) => (
-          <label class="check">
-            <input type="checkbox" name="done" value={step.key} checked={step.done} disabled={step.key === 'number'} /> {step.label}
-            {step.key === 'number' && ' (ticks itself once the number is saved below)'}
-          </label>
-        ))}
-        {origin && (
-          <p class="hint">
-            Webhooks for this Twilio number, both HTTP POST. A call comes in: <code>{origin}/twilio/voice</code>. A message
-            comes in: <code>{origin}/twilio/sms</code>
-          </p>
-        )}
-        <p><button>Save checklist</button></p>
-      </fieldset>
-    </form>
-    <ClientForm {...f} />
-    <details style="margin-top: 2rem">
-      <summary>Delete this client</summary>
-      <p>This can't be undone. Clients with calls or conversations can't be deleted; pause them instead.</p>
-      <form method="post" action={`/admin/clients/${client.id}/delete`}>
-        <button>Delete {client.business_name}</button>
-      </form>
-    </details>
-  </Layout>
-)
+type ClientPageProps = FormProps & {
+  client: Client
+  appUrl: string
+  notice?: { text: string; bad?: boolean }
+  calendar: { ready: boolean; link: string }
+}
 
-const when = (seconds: number, client: Client) =>
-  new Date(seconds * 1000).toLocaleString('en-US', { timeZone: client.timezone, dateStyle: 'medium', timeStyle: 'short' })
+export const ClientPage = ({ client, notice, appUrl, calendar, ...f }: ClientPageProps) => {
+  const base = `/admin/clients/${client.id}`
+  return (
+    <Layout title={client.business_name} nav="clients" wide>
+      {notice && <p class={`notice ${notice.bad ? 'bad' : 'good'}`} role="status">{notice.text}</p>}
+      <div class="actions">
+        <a class="button" href={`${base}/conversations`}>Conversations</a>
+        <a class="button" href={`/admin/simulate?client=${client.id}`}>Simulate a missed call</a>
+        <form method="post" action={`${base}/report`}><button>Send me a test report</button></form>
+        <form method="post" action={`${base}/${client.active ? 'pause' : 'resume'}`}>
+          <button>{client.active ? 'Pause client' : 'Resume client'}</button>
+        </form>
+      </div>
+      {!client.active && <p class="notice bad">Paused. Missed calls are logged, but nobody gets a text.</p>}
+      <div class="split">
+        <div>
+          <ClientForm {...f} />
+        </div>
+        <aside>
+          <h2>Setup checklist</h2>
+          <form method="post" action={`${base}/checklist`}>
+            {setupSteps(client).map((step) => (
+              <label class="check">
+                <input type="checkbox" name="done" value={step.key} checked={step.done} disabled={step.key === 'number'} />
+                <span>{step.label}</span>
+              </label>
+            ))}
+            <div class="actions"><button>Save checklist</button></div>
+          </form>
+
+          <h2>Twilio webhooks</h2>
+          <p class="hint">On this client's Twilio number, set both the main and the fallback address. Method: HTTP POST.</p>
+          <p>A call comes in<br /><code>{appUrl}/twilio/voice</code></p>
+          <p>A message comes in<br /><code>{appUrl}/twilio/sms</code></p>
+
+          <h2>Google Calendar</h2>
+          {client.google_tokens ? (
+            <form method="post" action={`${base}/google/disconnect`}>
+              <p>Connected.</p>
+              <button>Disconnect calendar</button>
+            </form>
+          ) : calendar.ready ? (
+            <>
+              <p>Not connected.</p>
+              <p><a class="button" href={calendar.link}>Connect calendar</a></p>
+              <p class="hint">Or send the owner this link so they can sign in themselves. It works for 72 hours.</p>
+              <p><code>{calendar.link}</code></p>
+            </>
+          ) : (
+            <p class="hint">Optional. Add the Google keys on the <a href="/admin/setup">setup page</a> to use it.</p>
+          )}
+
+          <h2>Delete client</h2>
+          <details>
+            <summary>Delete {client.business_name} and all its data</summary>
+            <p class="hint">
+              Removes every call, conversation and booking for good. Use it within 90 days of a client leaving, as the
+              privacy policy promises. Pause the client first.
+            </p>
+            <form method="post" action={`${base}/delete`}>
+              <label for="confirm">Type the business name to confirm</label>
+              <input id="confirm" name="confirm" autocomplete="off" required />
+              <div class="actions"><button class="risk">Delete for good</button></div>
+            </form>
+          </details>
+        </aside>
+      </div>
+    </Layout>
+  )
+}
 
 export const ConversationsPage = ({ client, conversations }: { client: Client; conversations: Conversation[] }) => (
-  <Layout title={`${client.business_name}: conversations`} admin>
-    <p><a href={`/admin/clients/${client.id}`}>Back to client</a></p>
+  <Layout title={`Conversations with ${client.business_name}`} nav="clients" wide>
+    <p><a href={`/admin/clients/${client.id}`}>Back to {client.business_name}</a></p>
     {conversations.length === 0 ? (
-      <p>No conversations yet.</p>
+      <p>No conversations yet. They start when someone's call is missed.</p>
     ) : (
-      <div class="table">
+      <div class="scroll">
         <table>
           <thead>
-            <tr><th>Customer</th><th>Status</th><th>Started</th></tr>
+            <tr><th>Customer</th><th>Problem</th><th>Status</th><th>Started</th></tr>
           </thead>
           <tbody>
             {conversations.map((conv) => (
               <tr>
-                <td><a href={`/admin/conversations/${conv.id}`}>{conv.customer_number}</a></td>
-                <td>{conv.status.replace('_', ' ')}</td>
-                <td>{when(conv.created_at, client)}</td>
+                <td><a href={`/admin/conversations/${conv.id}`}>{conv.name ?? formatPhone(conv.customer_number)}</a></td>
+                <td>{conv.issue ?? 'Not given'}</td>
+                <td>{STATUS_LABELS[conv.status]}</td>
+                <td>{formatWhen(conv.created_at, client.timezone)}</td>
               </tr>
             ))}
           </tbody>
@@ -248,33 +273,94 @@ export const ConversationsPage = ({ client, conversations }: { client: Client; c
   </Layout>
 )
 
-const Transcript = ({ messages, client }: { messages: Message[]; client: Client }) => (
-  <>
-    {messages.length === 0 && <p>No messages.</p>}
-    {messages.map((m) => (
-      <>
-        <blockquote class={m.direction}>{m.body}</blockquote>
-        <p class="hint">{m.direction === 'in' ? 'Customer' : client.business_name}, {when(m.created_at, client)}</p>
-      </>
-    ))}
-  </>
+export type ThreadItem =
+  | { type: 'call'; at: number }
+  | { type: 'message'; at: number; message: Message }
+  | { type: 'alert'; at: number; alert: Alert }
+
+const SENDERS: Record<string, string> = { groq: 'Assistant', script: 'Backup script' }
+
+/** Linkifies only our own confirm links, so the simulator can open them. */
+const AlertBody = ({ body }: { body: string }) => {
+  const [before, link, after] = body.split(/(https?:\/\/\S+\/confirm\/\S+)/)
+  return <p>{before}{link && <a href={link}>{link}</a>}{after}</p>
+}
+
+export const Thread = ({ items, client }: { items: ThreadItem[]; client: Client }) => (
+  <ol class="thread">
+    {items.map((item) => {
+      const at = formatWhen(item.at, client.timezone)
+      if (item.type === 'call') return <li class="event"><p>Missed call</p><p class="hint">{at}</p></li>
+      if (item.type === 'alert') {
+        return (
+          <li class={`event ${item.alert.kind === 'booked' ? 'done' : ''}`}>
+            <details>
+              <summary>Owner alerted: {item.alert.subject}</summary>
+              <AlertBody body={item.alert.sms} />
+            </details>
+            <p class="hint">{at}</p>
+            {item.alert.error && <p class="error">{item.alert.error}</p>}
+          </li>
+        )
+      }
+      const { message: m } = item
+      return (
+        <li class={m.direction}>
+          <p class="bubble">{m.body}</p>
+          <p class="hint">{m.direction === 'in' ? 'Customer' : (SENDERS[m.provider ?? ''] ?? client.business_name)}, {at}</p>
+          {m.error_code && <p class="error">Not delivered (Twilio error {m.error_code})</p>}
+        </li>
+      )
+    })}
+  </ol>
 )
 
-type ConversationProps = { client: Client; conversation: Conversation; messages: Message[]; draft?: string; error?: string }
+const Collected = ({ conversation }: { conversation: Conversation }) => (
+  <dl>
+    <dt>Status</dt><dd>{STATUS_LABELS[conversation.status]}</dd>
+    <dt>Name</dt><dd>{conversation.name ?? 'Not given'}</dd>
+    <dt>Problem</dt><dd>{conversation.issue ?? 'Not given'}</dd>
+    <dt>Address</dt><dd>{fullAddress(conversation) || 'Not given'}</dd>
+    <dt>Urgency</dt><dd>{conversation.urgency ?? 'Not given'}</dd>
+    <dt>Asked for</dt><dd>{conversation.preferred_window ?? 'No time given'}</dd>
+  </dl>
+)
 
-export const ConversationPage = ({ client, conversation, messages, draft, error }: ConversationProps) => (
-  <Layout title={conversation.customer_number} admin>
-    <p>
-      <a href={`/admin/clients/${client.id}/conversations`}>{client.business_name}</a> · Status:{' '}
-      {conversation.status.replace('_', ' ')}
-    </p>
-    <Transcript messages={messages} client={client} />
-    <form method="post">
-      <label for="body">Send a text as {client.business_name}</label>
-      <textarea id="body" name="body" rows={3} maxlength={1600} required>{draft}</textarea>
-      {error && <p class="error" role="alert">{error}</p>}
-      <p><button>Send text</button></p>
-    </form>
+type ConversationProps = { client: Client; conversation: Conversation; thread: ThreadItem[]; draft?: string; error?: string }
+
+export const ConversationPage = ({ client, conversation, thread, draft, error }: ConversationProps) => (
+  <Layout title={conversation.name ?? formatPhone(conversation.customer_number)} nav="clients" wide>
+    <p><a href={`/admin/clients/${client.id}/conversations`}>Back to conversations</a></p>
+    <div class="split">
+      <div>
+        <Thread items={thread} client={client} />
+        <form method="post">
+          <label for="body">Send a text as {client.business_name}</label>
+          <textarea id="body" name="body" rows={3} maxlength={1600} required aria-describedby="body-note">{draft}</textarea>
+          <p class="hint" id="body-note">The assistant stops replying in this conversation once you send one.</p>
+          {error && <p class="error" role="alert">{error}</p>}
+          <div class="actions"><button class="main">Send text</button></div>
+        </form>
+      </div>
+      <aside>
+        <h2>Collected so far</h2>
+        <dl><dt>Phone</dt><dd>{formatPhone(conversation.customer_number)}</dd></dl>
+        <Collected conversation={conversation} />
+        {conversation.status === 'handed_off' && (
+          <form method="post" action={`/admin/conversations/${conversation.id}/reopen`}>
+            <button>Let the assistant reply again</button>
+          </form>
+        )}
+        <h2>Delete this customer</h2>
+        <details>
+          <summary>Delete their data for good</summary>
+          <p class="hint">Use this when a customer asks. It removes their calls, texts and bookings with this client. An opt-out is kept.</p>
+          <form method="post" action={`/admin/conversations/${conversation.id}/delete`}>
+            <button class="risk">Delete customer data</button>
+          </form>
+        </details>
+      </aside>
+    </div>
   </Layout>
 )
 
@@ -283,11 +369,12 @@ type SimulateProps = {
   client: Client | null
   line: string
   number: string
-  messages: Message[]
+  conversation: Conversation | null
+  thread: ThreadItem[]
   heard?: string
 }
 
-export const SimulatePage = ({ clients, client, line, number, messages, heard }: SimulateProps) => {
+export const SimulatePage = ({ clients, client, line, number, conversation, thread, heard }: SimulateProps) => {
   const who = client && (
     <>
       <input type="hidden" name="client" value={client.id} />
@@ -295,113 +382,82 @@ export const SimulatePage = ({ clients, client, line, number, messages, heard }:
     </>
   )
   return (
-    <Layout title="Simulator" admin>
-      <p>Runs the real flow with a made-up caller. Nothing is sent to anyone.</p>
-      <form method="get">
-        <label for="client">Client</label>
-        <select id="client" name="client" required>
-          {clients.map((cl) => <option value={cl.id} selected={cl.id === client?.id}>{cl.business_name}</option>)}
-        </select>
-        <label for="line">Caller: +1 212 555 0…</label>
-        <input id="line" name="line" type="number" min="100" max="199" value={line} aria-describedby="line-note" />
-        <p class="hint" id="line-note">Pick another number from 100 to 199 to play a new customer.</p>
-        <p><button>Open</button></p>
-      </form>
-      {client && (
-        <>
-          <h2>{client.business_name}, call from {number}</h2>
-          {!client.active && <p class="error">This client is paused, so callers won't get a text.</p>}
-          <form method="post" action="/admin/simulate/call">{who}<button>Fake a missed call</button></form>
-          {heard && <p role="status">Caller hears: “{heard}”</p>}
-          <Transcript messages={messages} client={client} />
-          <form method="post" action="/admin/simulate/text">
-            {who}
-            <label for="body">Reply as the customer</label>
-            <textarea id="body" name="body" rows={2} required />
-            <p><button>Send reply</button></p>
+    <Layout title="Simulator" nav="simulator" wide>
+      <p>This runs the real flow with a made-up caller. Nothing is sent to anyone.</p>
+      {clients.length === 0 && <p class="notice"><a href="/admin/clients/new">Add a client</a> first.</p>}
+      <div class="split">
+        <div>
+          {client ? (
+            <>
+              <h2 style="margin-top: 0">{client.business_name}, caller {formatPhone(number)}</h2>
+              {!client.active && <p class="notice bad">This client is paused, so callers won't get a text.</p>}
+              <div class="actions">
+                <form method="post" action="/admin/simulate/call">{who}<button class={conversation ? undefined : 'main'}>Fake a missed call</button></form>
+                {conversation?.status === 'open' && conversation.followup_stage < 2 && (
+                  <form method="post" action="/admin/simulate/followup">{who}<button>Skip ahead to the next reminder</button></form>
+                )}
+              </div>
+              {heard && <p class="notice" role="status">The caller hears: “{heard}”</p>}
+              <Thread items={thread} client={client} />
+              {conversation && (
+                <form method="post" action="/admin/simulate/text">
+                  {who}
+                  <label for="body">Reply as the customer</label>
+                  <textarea id="body" name="body" rows={2} required autofocus />
+                  <div class="actions"><button class="main">Send reply</button></div>
+                </form>
+              )}
+            </>
+          ) : (
+            <p>Choose a client and a caller to start.</p>
+          )}
+        </div>
+        <aside>
+          <h2>Who is calling</h2>
+          <form method="get">
+            <label for="client">Client</label>
+            <select id="client" name="client" required>
+              {clients.map((cl) => <option value={cl.id} selected={cl.id === client?.id}>{cl.business_name}</option>)}
+            </select>
+            <label for="line">Caller number, 100 to 199</label>
+            <input id="line" name="line" type="number" min="100" max="199" value={line} aria-describedby="line-note" />
+            <p class="hint" id="line-note">Use a different one to play a new customer.</p>
+            <div class="actions"><button>Open</button></div>
           </form>
-        </>
-      )}
+          {conversation && (
+            <>
+              <h2>Collected so far</h2>
+              <Collected conversation={conversation} />
+            </>
+          )}
+        </aside>
+      </div>
     </Layout>
   )
 }
 
-export const PrivacyPage = ({ email }: { email: string }) => (
-  <Layout title="Privacy policy">
-    <p>Effective December 24, 2026</p>
-    <p>
-      Jenisys runs a missed-call texting service for heating and air conditioning companies. When you call one of these
-      companies and nobody can answer, we text you back on that company's behalf so you can get help. This policy covers
-      the information handled by that texting service.
-    </p>
-    <h2>What we collect</h2>
-    <ul>
-      <li>Your phone number and the time of your call.</li>
-      <li>The text messages you send and receive.</li>
-      <li>Details you choose to share, such as your name, service address, the problem, and times that suit you.</li>
-    </ul>
-    <h2>How we use it</h2>
-    <p>
-      We use this information only to respond to your enquiry: to reply to you, arrange your service visit, and pass your
-      request to the company you called. Replies may be written by an automated assistant.
-    </p>
-    <h2>Who receives it</h2>
-    <ul>
-      <li>The company you called.</li>
-      <li>
-        The service providers that run the texting service: Twilio (calls and texts), Cloudflare (hosting and storage),
-        Google and Groq (automated replies and calendar), and Resend (email alerts to the company). They handle the
-        information under their own terms.
-      </li>
-      <li>Authorities, where the law requires it.</li>
-    </ul>
-    <p>
-      We do not sell your information. We do not share your phone number, your messages, or your consent to receive texts
-      with third parties or affiliates for marketing or promotional purposes.
-    </p>
-    <h2>How long we keep it</h2>
-    <p>
-      We keep call and message records for as long as we provide the service to the company you called, and delete them
-      within 90 days after that ends. You can ask us to delete yours sooner. If you opt out, we keep your number on an
-      opt-out list so that we don't text you again.
-    </p>
-    <h2>Your choices</h2>
-    <p>
-      Message frequency varies; expect a few messages per enquiry. Message and data rates may apply. Reply STOP to any
-      message to stop receiving texts, or HELP for help. To see, correct, or delete your information, email{' '}
-      <a href={`mailto:${email}`}>{email}</a>.
-    </p>
-    <p>See also our <a href="/sms-terms">SMS terms</a>.</p>
-  </Layout>
-)
+export type SetupItem = { name: string; ok: boolean; needed: string; where: Child }
 
-export const SmsTermsPage = ({ email }: { email: string }) => (
-  <Layout title="SMS terms">
-    <p>Effective December 24, 2026</p>
-    <p>
-      These terms cover text messages sent by Jenisys on behalf of the heating and air conditioning company you called.
-    </p>
-    <h2>What the messages are for</h2>
-    <p>
-      The messages respond to your call: they ask what you need, collect the details for a service visit, and confirm
-      appointments. They are not marketing messages.
-    </p>
-    <h2>How you consent</h2>
-    <p>
-      You contact the company first by calling its business number. If nobody can answer, a recorded message tells you that
-      we are texting you, and we send a text to the number you called from. Consent to receive texts is not a condition of
-      buying anything.
-    </p>
-    <h2>How often</h2>
-    <p>Message frequency varies. Expect a few messages per enquiry.</p>
-    <h2>Cost</h2>
-    <p>Msg &amp; data rates may apply.</p>
-    <h2>Stopping and getting help</h2>
-    <p>
-      Reply STOP to opt out, HELP for help. After you reply STOP you won't get any more texts from that company through
-      this service unless you reply START. You can also email <a href={`mailto:${email}`}>{email}</a>.
-    </p>
-    <p>Mobile carriers are not liable for delayed or undelivered messages.</p>
-    <p>See also our <a href="/privacy">privacy policy</a>.</p>
+export const SetupPage = ({ items, simulating }: { items: SetupItem[]; simulating: boolean }) => (
+  <Layout title="Setup" nav="setup" wide>
+    <p>What this copy of the app has, and what it still needs. Values are never shown here.</p>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th>Setting</th><th>Status</th><th>What it's for</th><th>Where to get it</th></tr>
+        </thead>
+        <tbody>
+          {items.map((item) => (
+            <tr>
+              <td><code>{item.name}</code></td>
+              <td>{item.ok ? 'Set' : <strong class="error">Missing</strong>}</td>
+              <td>{item.needed}</td>
+              <td>{item.where}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    <p>{simulating ? 'Simulate mode is on, so nothing is sent.' : 'The app is live: texts and emails are really sent.'} Change <code>SIMULATE</code> in <code>wrangler.jsonc</code> and deploy to switch.</p>
   </Layout>
 )

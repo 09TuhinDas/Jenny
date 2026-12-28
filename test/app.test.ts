@@ -1,7 +1,7 @@
-import { applyD1Migrations, type D1Migration } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { NEW_CLIENT, parseClient, toE164 } from '../src/clients'
+import { resetDb } from './helpers'
 
 const ORIGIN = 'https://app.test'
 const request = (path: string, init: RequestInit = {}) =>
@@ -20,10 +20,7 @@ const valid = {
   ignore_numbers: '512 555 0104\n5125550104',
 }
 
-beforeAll(() => applyD1Migrations(env.DB, (env as unknown as { TEST_MIGRATIONS: D1Migration[] }).TEST_MIGRATIONS))
-beforeEach(async () => {
-  await env.DB.batch(['messages', 'opt_outs', 'conversations', 'calls', 'clients', 'login_attempts'].map((t) => env.DB.prepare(`DELETE FROM ${t}`)))
-})
+beforeEach(resetDb)
 
 const signIn = async () => {
   const res = await post('/admin/login', { password: 'test-password' })
@@ -115,7 +112,7 @@ describe('admin login', () => {
 })
 
 describe('clients', () => {
-  it('creates, edits, pauses, ticks off setup and deletes', async () => {
+  it('creates, edits, pauses and ticks off setup', async () => {
     const auth = await signIn()
     const url = (await post('/admin/clients/new', valid, auth)).headers.get('Location')!
     expect(url).toMatch(/^\/admin\/clients\/\d+$/)
@@ -132,8 +129,6 @@ describe('clients', () => {
     await post(`${url}/resume`, {}, auth)
     expect(await row()).toMatchObject({ active: 1 })
 
-    await post(`${url}/delete`, {}, auth)
-    expect(await row()).toBeNull()
   })
 
   it('refuses a Twilio number another client uses', async () => {
@@ -144,14 +139,23 @@ describe('clients', () => {
     expect(await res.text()).toContain('Another client already uses this number.')
   })
 
-  it('will not delete a client that has calls', async () => {
+  it('deletes a client and its data only when paused and named', async () => {
     const auth = await signIn()
     const url = (await post('/admin/clients/new', valid, auth)).headers.get('Location')!
-    await env.DB.prepare("INSERT INTO calls (client_id, from_number, twilio_call_sid) VALUES (?, '+15125550199', 'CA1')")
-      .bind(url.split('/').pop())
-      .run()
-    expect((await post(`${url}/delete`, {}, auth)).status).toBe(409)
-    expect((await request(url, { headers: auth })).status).toBe(200)
+    const id = url.split('/').pop()!
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO calls (client_id, from_number, twilio_call_sid) VALUES (?, '+15125550199', 'CA1')").bind(id),
+      env.DB.prepare("INSERT INTO conversations (id, client_id, customer_number) VALUES (1, ?, '+15125550199')").bind(id),
+      env.DB.prepare("INSERT INTO messages (conversation_id, direction, body) VALUES (1, 'in', 'hi')"),
+    ])
+    const tryDelete = (confirm: string) => post(`${url}/delete`, { confirm }, auth)
+    expect((await tryDelete(valid.business_name)).status).toBe(409)
+    await post(`${url}/pause`, {}, auth)
+    expect((await tryDelete('wrong')).status).toBe(409)
+    expect((await tryDelete(valid.business_name)).status).toBe(302)
+    for (const table of ['clients', 'calls', 'conversations', 'messages']) {
+      expect(await env.DB.prepare(`SELECT count(*) AS n FROM ${table}`).first('n')).toBe(0)
+    }
   })
 })
 
@@ -160,4 +164,10 @@ it('serves the public pages with the wording carriers look for', async () => {
   const terms = await (await request('/sms-terms')).text()
   expect(terms).toContain('Msg &amp; data rates may apply')
   expect(terms).toContain('Reply STOP to opt out, HELP for help')
+})
+
+it('never shows secret values on the setup page', async () => {
+  const page = await (await request('/admin/setup', { headers: await signIn() })).text()
+  expect(page).toContain('GROQ_API_KEY')
+  expect(page).not.toContain('test-groq')
 })

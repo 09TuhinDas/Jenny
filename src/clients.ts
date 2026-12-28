@@ -1,15 +1,15 @@
 export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
 export type Hours = Record<(typeof DAYS)[number], [open: string, close: string] | null>
 
-export const TIMEZONES = [
-  'America/New_York',
-  'America/Chicago',
-  'America/Denver',
-  'America/Phoenix',
-  'America/Los_Angeles',
-  'America/Anchorage',
-  'Pacific/Honolulu',
-]
+export const TIMEZONES: Record<string, string> = {
+  'America/New_York': 'Eastern',
+  'America/Chicago': 'Central',
+  'America/Denver': 'Mountain',
+  'America/Phoenix': 'Arizona',
+  'America/Los_Angeles': 'Pacific',
+  'America/Anchorage': 'Alaska',
+  'Pacific/Honolulu': 'Hawaii',
+}
 
 /** Setup steps ticked by hand. "Twilio number set" is read from the client itself. */
 export const CHECKLIST = {
@@ -34,12 +34,12 @@ export type ClientInput = {
   ai_notes: string
   avg_job_value: number
   job_length_minutes: number
+  booking_mode: 'request' | 'calendar'
   ignore_numbers: string
 }
 
 export type Client = ClientInput & {
   id: number
-  booking_mode: 'request' | 'calendar'
   google_tokens: string | null
   checklist: string
   active: number
@@ -54,6 +54,8 @@ export function toE164(input: string): string | null {
   const digits = input.replace(/[\s().+-]/g, '').replace(/^1(?=\d{10}$)/, '')
   return /^[2-9]\d{2}[2-9]\d{6}$/.test(digits) ? `+1${digits}` : null
 }
+
+export const formatPhone = (e164: string) => e164.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3')
 
 export function parseClient(form: Form): { client: ClientInput; errors: Form } {
   const errors: Form = {}
@@ -79,7 +81,7 @@ export function parseClient(form: Form): { client: ClientInput; errors: Form } {
   if (owner_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(owner_email)) errors.owner_email = 'Enter a valid email.'
 
   const timezone = text('timezone')
-  if (!TIMEZONES.includes(timezone)) errors.timezone = 'Pick a timezone.'
+  if (!Object.hasOwn(TIMEZONES, timezone)) errors.timezone = 'Pick a timezone.'
 
   const hours = {} as Hours
   for (const day of DAYS) {
@@ -109,6 +111,7 @@ export function parseClient(form: Form): { client: ClientInput; errors: Form } {
     ai_notes: text('ai_notes'),
     avg_job_value: wholeNumber('avg_job_value', 0, 100000),
     job_length_minutes: wholeNumber('job_length_minutes', 15, 1440),
+    booking_mode: text('booking_mode') === 'calendar' ? 'calendar' : 'request',
     ignore_numbers: JSON.stringify([...new Set(ignore.map(toE164))]),
   }
   return { client, errors }
