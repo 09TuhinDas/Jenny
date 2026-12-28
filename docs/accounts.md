@@ -19,9 +19,8 @@ Random key: `node -e "console.log(require('crypto').randomBytes(32).toString('ba
 ## 1. Cloudflare
 
 1. Sign up at https://dash.cloudflare.com/sign-up and stay on the Workers Free plan.
-2. Follow "Deploy" in the README. The site gets an address like `jenisys-textback.<your-subdomain>.workers.dev`.
-3. Optional: to use an address like `text.jenisys.in`, the DNS for jenisys.in must be on Cloudflare. Then open the
-   Worker, Settings, Domains & Routes, Add, Custom domain. Cloudflare creates the DNS record.
+2. Follow "Deploy" in the README. jenisys.in is already on Cloudflare, so the first deploy creates `text.jenisys.in` by
+   itself. Log in with the account that holds jenisys.in.
 
 ## 2. Twilio (start now)
 
@@ -65,7 +64,7 @@ In Billing, set a usage trigger that emails you if daily spend passes an amount 
 
 1. Sign up at https://resend.com. The free plan allows 100 emails a day and 3,000 a month.
 2. In Domains, add `notify.jenisys.in`.
-3. Resend shows the DNS records. Copy them exactly into wherever the DNS for jenisys.in is managed. Expect about this:
+3. Resend shows the DNS records. Copy them exactly into Cloudflare, under jenisys.in, DNS, Records. Expect about this:
 
    | Type | Name (under jenisys.in) | Purpose |
    | --- | --- | --- |
@@ -81,7 +80,7 @@ In Billing, set a usage trigger that emails you if daily spend passes an amount 
 1. At https://console.cloud.google.com create a project and enable the Google Calendar API.
 2. Set up the OAuth consent screen as External, then publish it to Production. In Testing, client connections expire
    after 7 days.
-3. Create an OAuth client of type Web application. Set the authorised redirect address to your `APP_URL` followed by
-   `/google/callback`.
+3. Create an OAuth client of type Web application. Set the authorised redirect address to
+   `https://text.jenisys.in/google/callback`.
 4. Until Google verifies the app, owners see an "unverified app" warning and at most 100 people can connect. Request
    verification once several clients use it.

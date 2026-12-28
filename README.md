@@ -30,9 +30,8 @@ First time:
 
 1. `npx wrangler login`
 2. `npx wrangler d1 create jenisys-textback --location enam`. If it offers to edit the config for you, say no.
-3. Fill in `wrangler.jsonc`: `database_id` (just printed), `CONTACT_EMAIL` (public), and `APP_URL`. If you don't know
-   your address yet, find your workers.dev subdomain in the Cloudflare dashboard under Workers & Pages. The address is
-   `https://jenisys-textback.<subdomain>.workers.dev`.
+3. In `wrangler.jsonc`, replace both `CHANGE-ME` values: the `database_id` it printed, and a public `CONTACT_EMAIL`.
+   The first deploy creates `text.jenisys.in` and its DNS record.
 4. Set the two secrets the app can't run without. Say yes if asked to create the Worker.
    - `npx wrangler secret put ADMIN_PASSWORD` (20+ random characters from a password manager)
    - `npx wrangler secret put SESSION_SECRET` (a random key)

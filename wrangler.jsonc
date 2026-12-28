@@ -2,6 +2,13 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "jenisys-textback",
   "main": "src/index.tsx",
+  // The Cloudflare account that holds jenisys.in.
+  "account_id": "847eb44e3082ad060128137addfeedae",
+  // Deploying creates this address and its DNS record.
+  "routes": [{ "pattern": "text.jenisys.in", "custom_domain": true }],
+  "workers_dev": false,
+  // Without this, local runs pretend to be text.jenisys.in and Safari can't log in.
+  "dev": { "host": "localhost:8787" },
   "compatibility_date": "2026-12-17",
   "observability": { "enabled": true, "traces": { "enabled": true } },
   "d1_databases": [
@@ -15,7 +22,7 @@
   "triggers": { "crons": ["*/5 * * * *"] },
   "vars": {
     // Where this app is served, with no slash at the end. Used in links and callbacks.
-    "APP_URL": "https://CHANGE-ME",
+    "APP_URL": "https://text.jenisys.in",
     // Shown publicly on /privacy and /sms-terms.
     "CONTACT_EMAIL": "CHANGE-ME@jenisys.in",
     // Texts are saved but not sent until this is "false".
